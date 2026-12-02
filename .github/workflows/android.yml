@@ -1,0 +1,118 @@
+name: android
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*', 'android-*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Android APK version label, e.g. 4.49.0'
+        required: true
+        default: '4.49.0'
+      apk_url:
+        description: 'Override official APK URL (blank = resolve from Netease release API)'
+        required: false
+        default: ''
+      publish:
+        description: 'Publish/update a GitHub Release with the signed APK'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version || '4.49.0' }}
+      APK_INPUT: ${{ inputs.apk_url }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Download Android patch tools
+        run: |
+          mkdir -p tools
+          curl -fsSL -o tools/baksmali3.jar \
+            "https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat.jar"
+          curl -fsSL -o tools/smali3.jar \
+            "https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat.jar"
+          curl -fsSL -o tools/uber-apk-signer.jar \
+            "https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar"
+          ls -lh tools/
+
+      - name: Download official UU Remote Android APK
+        id: dl
+        run: |
+          mkdir -p build/android
+          URL="$APK_INPUT"
+          if [ -z "$URL" ]; then
+            URL="https://api.nrd.nie.163.com/api/v1/release/dl/2?channel=gwqd"
+          fi
+          curl -fsSL -o build/android/uuyc.apk "$URL"
+          ls -lh build/android/uuyc.apk
+          sha256sum build/android/uuyc.apk
+
+      - name: Patch, sign and verify APK
+        run: |
+          node android/build.mjs build/android/uuyc.apk \
+            --tools tools \
+            --work build/android \
+            --out build/dist \
+            --name "uu-remote-${VERSION}-unlimited.apk"
+
+      - name: Deep DEX and APK verification (Android SDK build-tools)
+        run: |
+          APK="build/dist/uu-remote-${VERSION}-unlimited.apk"
+          BUILD_TOOLS="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$BUILD_TOOLS" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then
+            echo "Using Android build-tools: $BUILD_TOOLS"
+            "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          fi
+          if [ -n "$BUILD_TOOLS" ] && [ -x "$BUILD_TOOLS/dexdump" ]; then
+            mkdir -p build/android/dexcheck
+            unzip -oq "$APK" classes.dex -d build/android/dexcheck
+            "$BUILD_TOOLS/dexdump" -c build/android/dexcheck/classes.dex > /dev/null
+            echo "dexdump -c structural check PASSED"
+          fi
+          (cd build/dist && sha256sum "uu-remote-${VERSION}-unlimited.apk" > SHA256SUMS.txt)
+          cat build/dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uu-remote-android-${{ env.VERSION }}-unlimited
+          path: |
+            build/dist/uu-remote-*.apk
+            build/dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('android-v{0}', env.VERSION) }}
+          name: UU Remote Android ${{ env.VERSION }} Unlimited
+          body: |
+            Patched Android APK for Netease UU Remote ${{ env.VERSION }}.
+
+            Fixes included:
+            - Fixed ART `VerifyError` launch crash caused by Dalvik register aliasing (`v1 === p0`) in `Z4/a.w`.
+            - Cleaned unreachable bytecode in `Z4/a.z`.
+            - Bypassed online `apk_signatures` check in `K8/f` so the re-signed APK stays logged in.
+            - Preserved `dex.038`, deflated `classes.dex`, stripped stale `META-INF` signatures and `baseline.prof`, zipaligned and v2/v3 signed.
+          files: |
+            build/dist/uu-remote-*.apk
+            build/dist/SHA256SUMS.txt

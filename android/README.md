@@ -15,12 +15,13 @@ Android 端和 Windows 端实现不同：Windows 是客户端自算等级，Andr
      -> Z4/a.w(Map, feature, grantType, now)   <- 唯一判权函数
      -> Z4/a.z(value, grants)                  <- 取值白名单判定
 
-所以补丁打在两个点，都在 Z4/a：
+所以补丁打在三个点（`Z4/a` 两处 + `K8/f` 一处）：
 
-| # | 方法 | 改动 |
+| # | 类 / 方法 | 改动 |
 |---|---|---|
-| 1 | w(Map,Lvb/F,Lvb/s,J)Lvb/v; | 服务端没授权时原本返回 null；改为返回 vb/A(null,null,MEMBERSHIP,true)，永不过期 |
-| 2 | z(ILjava/util/ArrayList;)Z | 原本要在 vb/O 授权里找到具体取值；改为直接返回 true |
+| 1 | `Z4/a.w(Map,Lvb/F,Lvb/s,J)Lvb/v;` | 服务端没授权时原本返回 null；改为使用不冲突寄存器（`p0/v0/p1/p2`）构造 `vb/A(null,null,MEMBERSHIP,true)`，永不过期 |
+| 2 | `Z4/a.z(ILjava/util/ArrayList;)Z` | 原本要在 `vb/O` 授权里找到具体取值；精简方法体直接返回 `true` |
+| 3 | `K8/f.invokeSuspend(...)` | 绕过 `LBa/p;`（case 6）拉取 `apk_signatures` 校验证书 SHA-256 后的强制登出 |
 
 vb/A 是现成的数据类，<init>(null,null,FREE,true) 就是它的静态实例 e，e(J) 判定逻辑下永不超时；这里传 MEMBERSHIP 是因为 UI 侧（如 O9/n）明确检查 grantType == Lvb/s;->c（MEMBERSHIP）才解锁。
 
